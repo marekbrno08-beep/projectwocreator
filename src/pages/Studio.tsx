@@ -378,7 +378,7 @@ export default function StudioPage() {
                     <div className="flex items-center gap-2 text-xs text-subtle">
                       <PlatformIcon platform={output.platform} className="size-3.5" />
                       {PLATFORM_LABEL[output.platform]} · {FORMATS.find((f) => f.value === output.format)?.label}
-                      <Badge tone={output.meta.engine === "claude" ? "success" : "neutral"}>{output.meta.engine === "claude" ? "Claude" : "Lokální engine"}</Badge>
+                      <Badge tone={output.meta.engine === "local" ? "neutral" : "success"}>{output.meta.engine === "claude" ? "Claude" : output.meta.engine === "gemini" ? "Gemini" : "Lokální engine"}</Badge>
                     </div>
                     <h2 className="mt-1.5 text-xl font-bold tracking-tight">{output.title}</h2>
                   </div>

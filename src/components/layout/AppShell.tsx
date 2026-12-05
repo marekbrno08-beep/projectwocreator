@@ -34,7 +34,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const search = new URLSearchParams(location.search);
   const concepts = content.filter((c) => c.status !== "published").length;
   const styleName = brand.tone.length ? brand.tone[0] : "výchozí";
-  const aiName = engine === "edge" ? "Claude Opus 5.5" : engine === "claude" ? "Claude" : engine === "local" ? "vypnuto" : "…";
+  const aiName = engine === "edge" ? "Claude Opus 5.5" : engine === "claude" ? "Claude" : engine === "gemini" ? "Gemini" : engine === "local" ? "vypnuto" : "…";
 
   return (
     <div className="flex h-full flex-col">

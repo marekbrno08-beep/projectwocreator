@@ -1,11 +1,13 @@
 /**
- * AI facade with three engines, picked automatically:
+ * AI facade with four engines, picked automatically:
  *  1. "edge"   — Supabase Edge Functions (Claude with server-held keys, web search, video APIs)
  *  2. "claude" — Claude called from the page via the claude.ai Artifact runtime (`sample`)
- *  3. "local"  — deterministic templates, always available offline
+ *  3. "gemini" — Gemini with the user's own key from Settings (stays in this browser)
+ *  4. "local"  — deterministic templates, always available offline
  */
 import { SEED_TRENDS } from "@/data/trends";
 import { env } from "@/lib/env";
+import { geminiKey } from "@/lib/viral/ai";
 import { sampleErrorMessage, useCapability } from "@/lib/runtime";
 import { invokeFunction } from "@/lib/supabase";
 import type {
@@ -31,26 +33,66 @@ import { searchLocal } from "./localRadar";
 import { planShotsLocal, type ShotPlan } from "./localVideo";
 import { analyzePrompt, contentPrompt, shotPlanPrompt, trendIdeasPrompt, trendScoutPrompt } from "./prompts";
 
-export type Engine = "edge" | "claude" | "local";
+export type Engine = "edge" | "claude" | "gemini" | "local";
 
-let enginePromise: Promise<Engine> | null = null;
+let claudePromise: Promise<boolean> | null = null;
 let claudeRefused = false;
 
-export function resolveEngine(): Promise<Engine> {
-  if (env.authMode === "supabase") return Promise.resolve("edge");
-  if (claudeRefused) return Promise.resolve("local");
-  if (!enginePromise) enginePromise = useCapability("sample").then((s) => (s ? "claude" : "local"));
-  return enginePromise;
+export async function resolveEngine(): Promise<Engine> {
+  if (env.authMode === "supabase") return "edge";
+  if (!claudeRefused) {
+    if (!claudePromise) claudePromise = useCapability("sample").then(Boolean);
+    if (await claudePromise) return "claude";
+  }
+  // The key is read every time, so pasting it in Settings switches the engine right away.
+  return geminiKey() ? "gemini" : "local";
 }
 
 export const ENGINE_LABEL: Record<Engine, string> = {
   edge: "Claude (server)",
   claude: "Claude",
+  gemini: "Gemini",
   local: "Lokální šablony",
 };
 
-/** Runs a Claude JSON call; on refusal of consent falls back to local for the session. */
+/** Engines that write from a prompt (as opposed to the local templates). */
+const llm = (e: Engine): e is "claude" | "gemini" => e === "claude" || e === "gemini";
+
+const GEMINI_TEXT_MODELS = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-2.5-flash"];
+
+/** JSON answer from Gemini with the user's key; tries newer models first. */
+async function geminiJson<T>(prompt: string, signal?: AbortSignal): Promise<T> {
+  let last = "";
+  for (const model of GEMINI_TEXT_MODELS) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST",
+      signal,
+      headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey() },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: `${prompt}\n\nOdpověz pouze platným JSON, bez dalšího textu.` }] }],
+        generationConfig: { responseMimeType: "application/json", temperature: 0.9 },
+      }),
+    });
+    if (r.status === 404 || r.status === 400) {
+      last = `${model}: ${r.status}`;
+      continue;
+    }
+    if (!r.ok) throw new Error(`Gemini ${r.status}: ${(await r.text()).slice(0, 160)}`);
+    const data = await r.json();
+    const text: string = (data?.candidates?.[0]?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? "").join("");
+    const clean = text.replace(/^\s*```(?:json)?/i, "").replace(/```\s*$/, "").trim();
+    try {
+      return JSON.parse(clean) as T;
+    } catch {
+      throw new Error("Gemini nevrátil platná data, zkuste to znovu.");
+    }
+  }
+  throw new Error(`Gemini model není dostupný (${last}).`);
+}
+
+/** Runs a JSON call on Claude, or on Gemini when that is the engine; Claude refusal falls back for the session. */
 async function claudeJson<T>(prompt: string, tier: "quick" | "default" | "complex" = "default", signal?: AbortSignal): Promise<T> {
+  if ((await resolveEngine()) === "gemini") return geminiJson<T>(prompt, signal);
   const sample = await useCapability("sample");
   if (!sample) throw new Error("Claude není dostupný");
   try {
@@ -58,7 +100,6 @@ async function claudeJson<T>(prompt: string, tier: "quick" | "default" | "comple
   } catch (e) {
     if ((e as { code?: string }).code === "not_granted") {
       claudeRefused = true;
-      enginePromise = Promise.resolve("local");
     }
     throw new Error(sampleErrorMessage(e));
   }
@@ -68,7 +109,7 @@ async function claudeJson<T>(prompt: string, tier: "quick" | "default" | "comple
 export async function aiJson<T>(prompt: string): Promise<T> {
   const engine = await resolveEngine();
   if (engine === "edge") return (await invokeFunction<{ value: T }>("trend-scout", { action: "json", prompt })).value;
-  if (engine === "claude") return claudeJson<T>(prompt, "default");
+  if (llm(engine)) return claudeJson<T>(prompt, "default");
   throw new Error("Tahle funkce potřebuje Claude — povolte ho, až se aplikace zeptá.");
 }
 
@@ -78,7 +119,7 @@ const arr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
 const str = (v: unknown, d = "") => (typeof v === "string" ? v : d);
 const num = (v: unknown, d = 0) => (typeof v === "number" && Number.isFinite(v) ? v : Number(v) || d);
 
-function normalizeContent(raw: Record<string, unknown>, req: GenerateRequest, engine: "claude" | "local"): GeneratedContent {
+function normalizeContent(raw: Record<string, unknown>, req: GenerateRequest, engine: "claude" | "gemini" | "local"): GeneratedContent {
   const vd = (raw.visualDirection ?? {}) as Record<string, unknown>;
   const post = (raw.post ?? {}) as Record<string, unknown>;
   return {
@@ -163,9 +204,9 @@ export async function generateContent(req: GenerateRequest, brand: BrandProfile)
     });
     return content;
   }
-  if (engine === "claude") {
+  if (llm(engine)) {
     const raw = await claudeJson<Record<string, unknown>>(contentPrompt(req, brand), "default");
-    return normalizeContent(raw, req, "claude");
+    return normalizeContent(raw, req, engine);
   }
   await sleep(900 + Math.random() * 600);
   return generateLocal(req, brand);
@@ -179,7 +220,7 @@ export async function analyzePost(
   if (engine === "edge") {
     return invokeFunction("ai-analyze", { request: req, brand: { name: brand.name, description: brand.description } });
   }
-  if (engine === "claude") {
+  if (llm(engine)) {
     const raw = await claudeJson<{ title: string; tags: ContentTag[]; analysis: PostAnalysis }>(analyzePrompt(req, brand), "default");
     if (!raw?.analysis?.hook) throw new Error("Claude vrátil neúplný rozbor, zkuste to znovu.");
     return { title: str(raw.title), tags: arr<ContentTag>(raw.tags), analysis: raw.analysis };
@@ -213,9 +254,9 @@ export async function scoutTrends(brand: BrandProfile, focus: string): Promise<{
     const res = await invokeFunction<{ trends: Record<string, unknown>[]; source: string }>("trend-scout", { brand, focus, today });
     return { trends: res.trends.map((t) => normalizeTrend(t, "web")), source: res.source };
   }
-  if (engine === "claude") {
+  if (llm(engine)) {
     const raw = await claudeJson<Record<string, unknown>[]>(trendScoutPrompt(brand, today, focus), "default");
-    return { trends: arr<Record<string, unknown>>(raw).map((t) => normalizeTrend(t, "claude")), source: "Claude (znalosti bez živého webu)" };
+    return { trends: arr<Record<string, unknown>>(raw).map((t) => normalizeTrend(t, "claude")), source: `${ENGINE_LABEL[engine]} (znalosti bez živého webu)` };
   }
   await sleep(800);
   const f = focus.toLowerCase();
@@ -229,7 +270,7 @@ export async function trendIdeas(trend: Trend, brand: BrandProfile): Promise<Tre
     const res = await invokeFunction<{ ideas: unknown }>("trend-scout", { action: "ideas", trend, brand });
     return normalizeIdeas(res.ideas);
   }
-  if (engine === "claude") return normalizeIdeas(await claudeJson<unknown>(trendIdeasPrompt(trend, brand), "default"));
+  if (llm(engine)) return normalizeIdeas(await claudeJson<unknown>(trendIdeasPrompt(trend, brand), "default"));
   await sleep(600);
   return trend.ideas;
 }
@@ -242,7 +283,7 @@ export async function planShots(
 ): Promise<ShotPlan & { engine: Engine }> {
   const engine = await resolveEngine();
   const scriptText = input.script?.map((b) => `[${b.time}] ${b.spoken} | text: ${b.onScreen} | záběr: ${b.visual}`).join("\n");
-  if (engine === "edge" || engine === "claude") {
+  if (engine === "edge" || llm(engine)) {
     const prompt = shotPlanPrompt({ ...input, script: scriptText }, brand);
     const raw =
       engine === "edge"

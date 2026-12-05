@@ -169,7 +169,7 @@ export interface GeneratedContent {
   firstComment?: string;
   altText?: string;
   hashtagTiers?: HashtagTiers;
-  meta: { engine: "local" | "claude"; generatedAt: string; referenceId?: string; topic: string; goal: string };
+  meta: { engine: "local" | "claude" | "gemini"; generatedAt: string; referenceId?: string; topic: string; goal: string };
 }
 
 export interface ContentItem {

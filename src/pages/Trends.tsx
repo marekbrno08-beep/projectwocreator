@@ -138,8 +138,8 @@ export default function TrendsPage() {
         <p className="mt-2 text-xs text-subtle">
           {engine === "edge"
             ? "Claude prohledá web (zprávy, TikTok, Instagram) a vrátí trendy s nápady pro značku."
-            : engine === "claude"
-              ? "Claude navrhne trendy ze svých znalostí a kalendáře. Živé hledání na webu běží v ostrém režimu (Supabase)."
+            : engine === "claude" || engine === "gemini"
+              ? `${engine === "claude" ? "Claude" : "Gemini"} navrhne trendy ze svých znalostí a kalendáře. Živé hledání na webu běží v ostrém režimu (Supabase).`
               : "Bez AI se zobrazí knihovna ověřených formátů."}
           {source && <span className="ml-1 text-muted">Poslední zdroj: {source}.</span>}
         </p>
