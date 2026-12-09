@@ -24,6 +24,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { ChangePasswordForm } from "@/components/account/ChangePasswordForm";
 import { LoginHistory } from "@/components/account/LoginHistory";
+import { BackupCard } from "@/components/settings/BackupCard";
 import { GeminiKeyCard } from "@/components/settings/GeminiKeyCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -66,6 +67,7 @@ export default function SettingsPage() {
       <PageHeader eyebrow="Nastavení" title="Klíče, tým" accent="a data" description="Správa přístupů a integrací. API klíče se nikdy neukládají do prohlížeče — žijí šifrovaně v Supabase Vault nebo v secrets Edge Functions." />
       <SecurityOverview />
       <div className="grid gap-6 xl:grid-cols-2">
+        {!live && <BackupCard />}
         <GeminiKeyCard />
         <ApiKeys isAdmin={isAdmin} live={live} />
         <CrmSettings isAdmin={isAdmin} live={live} />
